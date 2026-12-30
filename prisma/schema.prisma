@@ -1,0 +1,257 @@
+// TBRU Business Web App — Prisma Schema
+// Default: SQLite (zero-config local run).
+// Untuk produksi PostgreSQL: ubah provider menjadi "postgresql" dan sesuaikan DATABASE_URL.
+// Enum dikelola sebagai String + validasi Zod ketat agar 100% kompatibel antara SQLite & PostgreSQL.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String    @id @default(cuid())
+  username     String    @unique
+  email        String    @unique
+  passwordHash String
+  fullName     String
+  role         String    @default("STAFF") // "STAFF" | "ADMIN" | "DEVELOPER"
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  sessions       Session[]
+  transactions   Transaction[]
+  stockMovements StockMovement[]
+  stockOpnames   StockOpname[]
+
+  @@index([role])
+  @@index([isActive])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Category {
+  id          String    @id @default(cuid())
+  name        String    @unique
+  description String?
+  createdAt   DateTime  @default(now())
+  products    Product[]
+}
+
+model Product {
+  id             String   @id @default(cuid())
+  sku            String   @unique
+  name           String
+  variant        String   @default("Standar")
+  categoryId     String
+  category       Category @relation(fields: [categoryId], references: [id])
+  unit           String   @default("pcs")
+  sellingPrice   Int      // Harga Jual Normal dalam Rupiah (bilangan bulat)
+  availableStock Int      @default(0) // Stok Siap Jual (bisa langsung dijual offline/online)
+  reservedStock  Int      @default(0) // Stok Tertahan / teralokasi pesanan online aktif
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  stockMovements   StockMovement[]
+  transactionItems TransactionItem[]
+  opnameItems      StockOpnameItem[]
+
+  @@index([categoryId])
+  @@index([isActive])
+  @@index([name])
+}
+
+model StockMovement {
+  id              String   @id @default(cuid())
+  productId       String
+  product         Product  @relation(fields: [productId], references: [id])
+  type            String   // SALE_OFFLINE | SALE_ONLINE | RESERVE_ONLINE | RELEASE_ONLINE | RESTOCK | RETURN | OPNAME_ADJUSTMENT | CANCEL_SALE
+  quantityDelta   Int      // Perubahan pada availableStock (+ / -)
+  reservedDelta   Int      @default(0) // Perubahan pada reservedStock (+ / -)
+  availableBefore Int
+  availableAfter  Int
+  reservedBefore  Int
+  reservedAfter   Int
+  unitCost        Int?     // Harga beli / modal per unit saat restok (khusus ADMIN)
+  receivedDate    String?  // Tanggal masuk barang (YYYY-MM-DD) saat restok
+  referenceType   String?  // TRANSACTION | STOCK_OPNAME | MANUAL_RESTOCK | RETURN
+  referenceId     String?
+  notes           String?
+  createdByUserId String
+  createdByUser   User     @relation(fields: [createdByUserId], references: [id])
+  createdAt       DateTime @default(now())
+
+  @@index([productId, createdAt])
+  @@index([type])
+  @@index([createdAt])
+}
+
+model Customer {
+  id           String        @id @default(cuid())
+  name         String
+  phone        String        @unique // Nomor WA dinormalisasi, mis. 6281234567890
+  notes        String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  transactions Transaction[]
+
+  @@index([name])
+}
+
+model Transaction {
+  id                    String    @id @default(cuid())
+  invoiceNumber         String    @unique
+  channel               String    // OFFLINE | SHOPEE | TOKOPEDIA | TIKTOK_SHOP | ONLINE_OTHER
+  customerId            String?
+  customer              Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  customerNameSnapshot  String?
+  customerPhoneSnapshot String?
+  status                String    @default("COMPLETED") // COMPLETED | RESERVED | CANCELLED | RETURNED
+  paymentMethod         String    // CASH | TRANSFER | QRIS | MARKETPLACE
+  subtotal              Int
+  discountAmount        Int       @default(0) // Diskon/nego tingkat transaksi
+  totalAmount           Int
+  amountPaid            Int       @default(0)
+  changeAmount          Int       @default(0)
+  notes                 String?
+  businessDate          String    // YYYY-MM-DD sesuai zona waktu operasional toko
+  createdByUserId       String
+  createdByUser         User      @relation(fields: [createdByUserId], references: [id])
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  cancelledAt           DateTime?
+  cancelReason          String?
+
+  items TransactionItem[]
+
+  @@index([businessDate])
+  @@index([channel])
+  @@index([status])
+  @@index([customerId])
+  @@index([createdAt])
+}
+
+model TransactionItem {
+  id                  String      @id @default(cuid())
+  transactionId       String
+  transaction         Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  productId           String
+  product             Product     @relation(fields: [productId], references: [id])
+  productNameSnapshot String
+  skuSnapshot         String
+  variantSnapshot     String
+  quantity            Int
+  unitNormalPrice     Int
+  unitFinalPrice      Int         // Harga deal setelah nego/diskon per item
+  itemDiscount        Int         @default(0) // (unitNormalPrice - unitFinalPrice) * quantity
+  lineTotal           Int         // unitFinalPrice * quantity
+  warrantyNote        String?     // Catatan garansi fleksibel per item pada nota
+
+  @@index([transactionId])
+  @@index([productId])
+}
+
+model StockOpname {
+  id              String            @id @default(cuid())
+  opnameNumber    String            @unique
+  notes           String?
+  createdByUserId String
+  createdByUser   User              @relation(fields: [createdByUserId], references: [id])
+  createdAt       DateTime          @default(now())
+  items           StockOpnameItem[]
+
+  @@index([createdAt])
+}
+
+model StockOpnameItem {
+  id            String      @id @default(cuid())
+  opnameId      String
+  opname        StockOpname @relation(fields: [opnameId], references: [id], onDelete: Cascade)
+  productId     String
+  product       Product     @relation(fields: [productId], references: [id])
+  systemStock   Int
+  physicalStock Int
+  difference    Int         // physicalStock - systemStock
+  reason        String?
+
+  @@index([opnameId])
+  @@index([productId])
+}
+
+model Employee {
+  id           String             @id @default(cuid())
+  employeeCode String             @unique
+  fullName     String
+  position     String
+  phone        String?
+  joinDate     String             // YYYY-MM-DD
+  isActive     Boolean            @default(true)
+  baseSalary   Int                @default(0)
+  notes        String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  schedules    EmployeeSchedule[]
+  payrolls     PayrollRecord[]
+}
+
+model EmployeeSchedule {
+  id         String   @id @default(cuid())
+  employeeId String
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  date       String   // YYYY-MM-DD
+  shift      String   // PAGI | SIANG | FULL | LIBUR | IZIN | SAKIT
+  notes      String?
+
+  @@unique([employeeId, date])
+  @@index([date])
+}
+
+model PayrollRecord {
+  id          String    @id @default(cuid())
+  employeeId  String
+  employee    Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  periodMonth String    // YYYY-MM
+  baseSalary  Int       @default(0)
+  commission  Int       @default(0)
+  allowance   Int       @default(0)
+  deduction   Int       @default(0)
+  netSalary   Int       @default(0)
+  status      String    @default("UNPAID") // UNPAID | PAID
+  paidAt      DateTime?
+  notes       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([employeeId, periodMonth])
+  @@index([periodMonth])
+}
+
+model StoreSetting {
+  id                      String   @id @default("default")
+  storeName               String   @default("Toko Serba Jaya")
+  warehouseName           String   @default("Gudang Utama")
+  address                 String   @default("Jl. Raya Merdeka No. 45, Bandung")
+  phone                   String   @default("6281234567890")
+  timezone                String   @default("Asia/Jakarta")
+  receiptFooter           String   @default("Terima kasih telah berbelanja! Barang yang sudah dibeli dapat ditukar maks. 3 hari dengan menunjukkan nota ini.")
+  waReceiptTemplate       String   @default("Halo {{nama_pelanggan}}! 👋\n\nTerima kasih telah berbelanja di *{{nama_toko}}*.\nBerikut Nota Digital transaksi Anda:\n\n🧾 No. Nota: *{{no_nota}}*\n📅 Tanggal: {{tanggal}}\n🛍️ Kanal: {{kanal}}\n💳 Pembayaran: {{metode_bayar}} ({{status}})\n\n*Rincian Belanja:*\n{{daftar_item}}\n\nSubtotal: {{subtotal}}\nDiskon/Nego: {{diskon}}\n*Total Akhir: {{total}}*\n{{info_bayar}}\n\n{{footer}}")
+  waPromoTemplate         String   @default("Halo Kak {{nama_pelanggan}}! 🎉\n\nAda penawaran spesial dari *{{nama_toko}}* khusus untuk pelanggan setia kami.\nBalas pesan ini untuk cek katalog & promo hari ini ya!")
+  marketplaceChannelsJson String   @default("[\"SHOPEE\",\"TOKOPEDIA\",\"TIKTOK_SHOP\",\"ONLINE_OTHER\"]")
+  updatedAt               DateTime @updatedAt
+}
